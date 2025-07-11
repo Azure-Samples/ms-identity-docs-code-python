@@ -7,8 +7,8 @@ param(
 )
 
 <#
- This script creates the Azure AD applications needed for this sample and updates the configuration files
- for the visual Studio projects from the data in the Azure AD applications.
+ This script creates the Microsoft Entra applications needed for this sample and updates the configuration files
+ for the visual Studio projects from the data in the Microsoft Entra applications.
  In case you don't have Microsoft.Graph.Applications already installed, the script will automatically install it for the current user
  
  There are two ways to run this script. For more information, read the AppCreationScripts.md file in the same folder as this script.
@@ -56,7 +56,7 @@ Function ConfigureApplications {
     $isOpenSSl = 'N' #temporary disable open certificate creation 
 
     <#.Description
-       This function creates the Azure AD applications for the sample in the provided Azure AD tenant and updates the
+       This function creates the Microsoft Entra applications for the sample in the provided Microsoft Entra tenant and updates the
        configuration files in the client and service project  of the visual studio solution (App.Config and Web.Config)
        so that they are consistent with the Applications parameters
     #> 
