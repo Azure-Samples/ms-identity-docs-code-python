@@ -118,7 +118,7 @@ Note that the script will choose the tenant in which to create the applications,
   
 - Open the [Microsoft Entra admin center](https://entra.microsoft.com)
 - Select the Microsoft Entra ID you are interested in (in the combo-box below your name on the top right of the browser window)
-- Find the "Active Directory" object in this tenant
+- Find the "Microsoft Entra" object in this tenant
 - Go to **Properties** and copy the content of the **Directory Id** property
 - Then use the full syntax to run the scripts:
 
