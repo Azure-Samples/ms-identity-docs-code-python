@@ -1,0 +1,60 @@
+name: Sample CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  planner:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install --require-hashes -r maintenance/requirements.txt
+      - run: python -m unittest discover -s maintenance -v
+      - run: python -m unittest discover -s build -p test_live_pr.py -v
+
+  samples:
+    name: ${{ matrix.sample }} (Python ${{ matrix.python }})
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.8', '3.11']
+        sample: [cli-access-protected-api, console-app-device-code, django-web-app, flask-web-app, protect-function-app]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python build/run_sample_ci.py "${{ matrix.sample }}" --results test-results
+      - name: Require scenario evidence
+        if: always()
+        env:
+          SAMPLE: ${{ matrix.sample }}
+        run: |
+          if ! test -s "test-results/$SAMPLE.xml"; then
+            mkdir -p test-results
+            printf '%s\n' '<testsuite name="setup" tests="1" failures="1"><testcase name="required-results"><failure message="Setup failed or results missing"/></testcase></testsuite>' > "test-results/$SAMPLE.xml"
+            exit 1
+          fi
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ matrix.sample }}-py${{ matrix.python }}-${{ github.event.pull_request.head.sha || github.sha }}
+          path: test-results/*.xml
+          if-no-files-found: error
+          retention-days: 7

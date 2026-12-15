@@ -1,0 +1,155 @@
+name: Plan and publish one identity update
+on:
+  workflow_dispatch:
+    inputs:
+      sample:
+        description: Sample to inspect
+        type: choice
+        required: true
+        options:
+          - cli-access-protected-api
+          - console-app-device-code
+          - django-web-app
+          - flask-web-app
+          - protect-function-app
+
+permissions:
+  contents: read
+  pull-requests: read
+concurrency:
+  group: identity-maintenance
+  cancel-in-progress: false
+env:
+  SAMPLE: ${{ inputs.sample }}
+  FORK_VALIDATION_REPOSITORY: ${{ vars.FORK_VALIDATION_REPOSITORY }}
+
+jobs:
+  plan:
+    if: >-
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      (github.repository == 'Azure-Samples/ms-identity-docs-code-python' ||
+      (github.repository == 'hossnrabbit/ms-identity-docs-code-python' &&
+      vars.FORK_VALIDATION_REPOSITORY == github.repository))
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      status: ${{ steps.plan.outputs.status }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: |
+          python3 -m venv "$RUNNER_TEMP/planner"
+          "$RUNNER_TEMP/planner/bin/pip" install --require-hashes -r maintenance/requirements.txt
+          "$RUNNER_TEMP/planner/bin/python" -m unittest discover -s maintenance
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: '"$RUNNER_TEMP/planner/bin/python" maintenance/updater.py plan "$SAMPLE"'
+
+  validate:
+    needs: plan
+    if: needs.plan.outputs.status == 'update'
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.8', '3.11']
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: ${{ matrix.python }}
+      - run: |
+          python -m venv "$RUNNER_TEMP/planner"
+          "$RUNNER_TEMP/planner/bin/pip" install --require-hashes -r maintenance/requirements.txt
+          "$RUNNER_TEMP/planner/bin/python" maintenance/updater.py apply "$SAMPLE" --version "$VERSION"
+          "$RUNNER_TEMP/planner/bin/python" maintenance/updater.py verify "$SAMPLE" --version "$VERSION"
+          python build/run_sample_ci.py "$SAMPLE" --results test-results
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: candidate-${{ inputs.sample }}-${{ matrix.python }}-${{ github.sha }}
+          path: test-results/*.xml
+          if-no-files-found: error
+
+  publish:
+    needs: [plan, validate]
+    runs-on: ubuntu-22.04
+    environment: maintenance-publisher
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      BASE: ${{ github.event.repository.default_branch }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      # Reconstruct the verified one-line substitution on the trusted base.
+      # No candidate checkout, candidate dependency or sample test here.
+      - name: Check target, source evidence, diff, and configured App identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_CLIENT_ID: ${{ vars.MAINTENANCE_APP_CLIENT_ID }}
+          FORK_APP_SLUG: ${{ vars.FORK_VALIDATION_APP_SLUG }}
+        run: |
+          test -n "$APP_CLIENT_ID"
+          slug=id4s-sample-maintenance-automation
+          if [[ "$GITHUB_REPOSITORY" == 'hossnrabbit/ms-identity-docs-code-python' ]]; then
+            [[ "$FORK_APP_SLUG" =~ ^[a-z0-9-]+$ && "$FORK_APP_SLUG" != "$slug" ]]
+            slug="$FORK_APP_SLUG"
+            test "$(gh api "apps/$slug" --jq .owner.login)" = "$GITHUB_REPOSITORY_OWNER"
+          fi
+          test "$(gh api "apps/$slug" --jq .client_id)" = "$APP_CLIENT_ID"
+          echo "EXPECTED_APP=$slug" >> "$GITHUB_ENV"
+          python3 -m venv "$RUNNER_TEMP/planner"
+          "$RUNNER_TEMP/planner/bin/pip" install --require-hashes -r maintenance/requirements.txt
+          "$RUNNER_TEMP/planner/bin/python" maintenance/updater.py apply "$SAMPLE" --version "$VERSION"
+          "$RUNNER_TEMP/planner/bin/python" maintenance/updater.py guard "$SAMPLE" --version "$VERSION"
+          git add -- "$SAMPLE/requirements.txt"
+          git config user.name "$slug[bot]"
+          git config user.email "$slug[bot]@users.noreply.github.com"
+          sha=$(git write-tree | xargs -I TREE git commit-tree TREE -p "$GITHUB_SHA" -m "Update $SAMPLE identity dependency to $VERSION")
+          echo "CANDIDATE=$sha" >> "$GITHUB_ENV"
+          echo "BRANCH=maintenance/$SAMPLE-$VERSION-${GITHUB_SHA:0:12}" >> "$GITHUB_ENV"
+      - id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        with:
+          client-id: ${{ vars.MAINTENANCE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.MAINTENANCE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Recheck immediately before push
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: '"$RUNNER_TEMP/planner/bin/python" maintenance/updater.py guard "$SAMPLE" --version "$VERSION"'
+      - name: Push only a new branch in this repository
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+        run: |
+          test "$APP_SLUG" = "$EXPECTED_APP"
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push \
+            --force-with-lease="refs/heads/$BRANCH:" "https://github.com/$GITHUB_REPOSITORY.git" "$CANDIDATE:refs/heads/$BRANCH"
+      - name: Recheck immediately before PR creation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          export RUN_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          python3 maintenance/pr_body.py > "$RUNNER_TEMP/body.md"
+          "$RUNNER_TEMP/planner/bin/python" maintenance/updater.py guard "$SAMPLE" --version "$VERSION"
+      - name: Open dependency PR in this repository only
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          gh pr create --repo "$GITHUB_REPOSITORY" --base "$BASE" --head "$BRANCH" \
+            --title "Update $SAMPLE identity dependency to $VERSION" \
+            --body-file "$RUNNER_TEMP/body.md"

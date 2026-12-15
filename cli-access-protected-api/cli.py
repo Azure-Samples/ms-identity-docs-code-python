@@ -33,41 +33,35 @@ config = {
 }
 # </ms_docref_configure_msal>
 
-# <ms_docref_create_app_instance>
-# This app instance should be a long-lived instance because
-# it maintains its own in-memory token cache (the default).
-app = ConfidentialClientApplication(
-    client_id=config["client_id"],
-    authority=config["authority"],
-    client_credential=config["client_secret"],
-)
-# </ms_docref_create_app_instance>
-
-# <ms_docref_get_graph_token>
-# First, check for a token in the cache, refreshing it if needed
-result = app.acquire_token_silent(
-    scopes=["https://graph.microsoft.com/.default"], account=None
-)
-
-# If no token was found in the cache or the token refresh failed, get a new one
-if not result:
-    result = app.acquire_token_for_client(
-        scopes=["https://graph.microsoft.com/.default"]
+def get_application(config):
+    # <ms_docref_create_app_instance>
+    app = ConfidentialClientApplication(
+        client_id=config["client_id"],
+        authority=config["authority"],
+        client_credential=config["client_secret"],
     )
+    # </ms_docref_create_app_instance>
 
-    print("Could not find a cached token, so fetching a new one.")
-# </ms_docref_get_graph_token>
+    # <ms_docref_get_graph_token>
+    scopes = ["https://graph.microsoft.com/.default"]
+    result = app.acquire_token_silent(scopes=scopes, account=None)
+    if not result:
+        result = app.acquire_token_for_client(scopes=scopes)
+        print("Could not find a cached token, so fetching a new one.")
+    # </ms_docref_get_graph_token>
 
-# <ms_docref_make_graph_call>
-if "access_token" in result:
-    # Get *this* application's application object from Microsoft Graph
+    # <ms_docref_make_graph_call>
+    if "access_token" not in result:
+        raise RuntimeError("Could not acquire the Graph access token.")
     response = requests.get(
         f"https://graph.microsoft.com/v1.0/applications/{config['client_objectid']}",
         headers={"Authorization": f'Bearer {result["access_token"]}'},
-    ).json()
-    print(f"Graph API call result: {json.dumps(response, indent=2)}")
+        timeout=30,
+    )
+    response.raise_for_status()
+    return response.json()
+    # </ms_docref_make_graph_call>
 
-else:
-    print("Error encountered when requesting access token: " f"{result.get('error')}")
-    print(result.get("error_description"))
-# </ms_docref_make_graph_call>
+
+if __name__ == "__main__":
+    print(f"Graph API call result: {json.dumps(get_application(config), indent=2)}")

@@ -1,0 +1,137 @@
+# Queue ONLY the protected main revision, never PR YAML. Configure resource checks
+# outside YAML before authorizing this definition (docs/sample-ci.md).
+trigger: none
+pr: none
+
+parameters:
+  - name: prNumber
+    type: string
+    default: '0'
+  - name: headSha
+    type: string
+    default: 'required'
+  - name: failedBuildToReconcile
+    type: string
+    default: '0'
+
+pool:
+  vmImage: ubuntu-22.04
+
+variables:
+  PR_NUMBER: ${{ parameters.prNumber }}
+  PR_SHA: ${{ parameters.headSha }}
+  ORIGINAL_BUILD: ${{ parameters.failedBuildToReconcile }}
+  LIVE_DIR: $(Agent.TempDirectory)/reviewed-cli
+
+stages:
+  - stage: Register
+    condition: and(succeeded(), eq(variables['ORIGINAL_BUILD'], '0'), eq(variables['Build.Reason'], 'Manual'), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    jobs:
+      - job: Status
+        variables:
+          - group: sample-ci-status
+        steps:
+          - checkout: self
+            persistCredentials: false
+          - bash: python3 build/live_pr.py pending
+            env:
+              STATUS_APP_KEY_B64: $(sample-status-private-key-b64)
+              STATUS_APP_ID: $(sample-status-app-id)
+              EXPECTED_REPOSITORY: $(sample-status-repository)
+
+  - stage: ReconcileFailure
+    dependsOn: []
+    condition: and(ne(variables['ORIGINAL_BUILD'], '0'), eq(variables['Build.Reason'], 'Manual'), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    jobs:
+      - job: RepairPendingFailure
+        variables:
+          - group: sample-ci-status
+        steps:
+          - checkout: self
+            persistCredentials: false
+          - bash: python3 build/live_pr.py reconcile
+            env:
+              STATUS_APP_KEY_B64: $(sample-status-private-key-b64)
+              STATUS_APP_ID: $(sample-status-app-id)
+              EXPECTED_REPOSITORY: $(sample-status-repository)
+              BUILD_READ_TOKEN: $(System.AccessToken)
+
+  - stage: Live
+    dependsOn: Register
+    condition: eq(dependencies.Register.result, 'Succeeded')
+    jobs:
+      - deployment: ReadOwnApplication
+        environment: sample-ci-graph
+        timeoutInMinutes: 15
+        variables:
+          - group: sample-ci-lab
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+                  persistCredentials: false
+                - bash: |
+                    mkdir -p "$(Pipeline.Workspace)/live-result"
+                    printf '%s\n' '<testsuite name="protected-graph" tests="1" failures="1"><testcase name="read-own-application"><failure message="Preparation or live request failed"/></testcase></testsuite>' > "$(Pipeline.Workspace)/live-result/graph.xml"
+                  displayName: Initialize failure evidence
+                - task: UsePythonVersion@0
+                  inputs:
+                    versionSpec: '3.11'
+                - bash: |
+                    set -eu
+                    python build/live_pr.py prepare
+                    python -m venv "$LIVE_DIR/venv"
+                    "$LIVE_DIR/venv/bin/python" -m pip --isolated install --only-binary=:all: -r "$LIVE_DIR/requirements.txt"
+                    "$LIVE_DIR/venv/bin/python" -m pip check
+                    python build/live_pr.py verify
+                  displayName: Verify approved head and install only its CLI pin
+                  env:
+                    EXPECTED_REPOSITORY: $(sample-lab-repository)
+                - task: AzureKeyVault@2
+                  inputs:
+                    azureSubscription: sample-ci-vault-reader
+                    KeyVaultName: $(sample-lab-vault)
+                    SecretsFilter: sample-cli-secret
+                    RunAsPreJob: false
+                - bash: |
+                    set -eu
+                    "$LIVE_DIR/venv/bin/python" -I build/check_live_graph.py >/dev/null 2>&1
+                    printf '%s\n' '<testsuite name="protected-graph" tests="1" failures="0"><testcase name="read-own-application"/></testsuite>' > "$(Pipeline.Workspace)/live-result/graph.xml"
+                  displayName: Acquire token and verify real Graph application and client IDs
+                  env:
+                    LAB_TENANT: $(sample-lab-tenant)
+                    LAB_CLIENT: $(sample-lab-client)
+                    LAB_OBJECT: $(sample-lab-object)
+                    LAB_SECRET: $(sample-cli-secret)
+                - task: PublishTestResults@2
+                  condition: always()
+                  inputs:
+                    testResultsFormat: JUnit
+                    searchFolder: $(Pipeline.Workspace)/live-result
+                    testResultsFiles: graph.xml
+                    testRunTitle: 'Protected Graph $(PR_SHA)'
+                    failTaskOnFailedTests: true
+                    failTaskOnMissingResultsFile: true
+                    failTaskOnFailureToPublishResults: true
+                    publishRunAttachments: false
+
+  - stage: Report
+    dependsOn: [Register, Live]
+    condition: and(always(), eq(dependencies.Register.result, 'Succeeded'))
+    variables:
+      LIVE_RESULT: $[ dependencies.Live.result ]
+    jobs:
+      - job: TerminalStatus
+        condition: always()
+        variables:
+          - group: sample-ci-status
+        steps:
+          - checkout: self
+            persistCredentials: false
+          - bash: python3 build/live_pr.py finish
+            condition: always()
+            env:
+              STATUS_APP_KEY_B64: $(sample-status-private-key-b64)
+              STATUS_APP_ID: $(sample-status-app-id)
+              EXPECTED_REPOSITORY: $(sample-status-repository)
