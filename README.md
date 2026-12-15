@@ -10,6 +10,8 @@ This repo contains the following code to directly support the product docs:
 
 ## Resources
 
+- [Dependency maintenance and sample CI](docs/maintenance-harness.md)
+
 - [Microsoft identity platform product documentation](https://docs.microsoft.com/azure/active-directory/develop/)
 - [Microsoft Authentication Library (MSAL) documentation](https://docs.microsoft.com/azure/active-directory/develop/msal-overview)
 - [Microsoft Authentication Library (MSAL) for Python](https://github.com/AzureAD/microsoft-authentication-library-for-python)

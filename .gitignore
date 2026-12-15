@@ -9,6 +9,15 @@ __pycache__/
 # Distribution / packaging
 .Python
 build/
+!/build/
+/build/*
+!/build/azure-pipelines-sample-e2e.yml
+!/build/check_live_graph.py
+!/build/check_sample.py
+!/build/live_pr.py
+!/build/requirements-ci.txt
+!/build/run_sample_ci.py
+!/build/test_live_pr.py
 develop-eggs/
 dist/
 downloads/
